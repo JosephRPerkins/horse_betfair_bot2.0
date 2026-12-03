@@ -33,7 +33,7 @@ VARIANTS = BOT_DIR / "variants.json"    # paper-only comparison strategies, each
 START_BANK = 50.0
 # stake ladder: (step up at, drop back only below, stake per horse). The gap stops one loss straight after
 # a step up knocking the stake back down - it takes about 2 full losing races to drop a band.
-LADDER = [(0, 0, 5), (500, 425, 10), (1000, 850, 20), (2000, 1700, 40), (4000, 3400, 80), (8000, 6800, 100)]  # (step up at, drop back below, £/horse)
+LADDER = [(0, 0, 2), (60, 51, 5), (300, 255, 10), (700, 625, 20), (1200, 1100, 40), (2500, 2300, 80), (5000, 4500, 100)]  # (step up at, drop back below, £/horse)
 DAY_STOP = 0.5                            # LIVE only: stop for the day once today's losses reach half of today's start balance
 MAX_DRIFT = 0.15                          # drop a horse that drifted more than 15% since T-10
 MIN_STAKE = 2.0                           # if Betfair can't take £2 a horse at the price, don't bet
@@ -79,7 +79,7 @@ def all_weather(r: dict) -> bool:
     return "(AW)" in (r.get("course") or "")
 
 
-AW_EVENING = "16:00"   # an all-weather meeting whose first race is at this time or later is an evening meeting
+AW_EVENING = "99:99"   # an all-weather meeting whose first race is at this time or later is an evening meeting
 AW_NOTE_MINS = 15      # the 🌙 heads-up comes this long before the evening session's first race (time to decide before its T-3.5 bet)
 AW_MIN_TODAY = 3       # fewer AW races than this so far today -> the recommendation goes on the last 7 evenings instead
 
