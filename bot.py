@@ -34,7 +34,7 @@ START_BANK = 50.0
 # stake ladder: (step up at, drop back only below, stake per horse). The gap stops one loss straight after
 # a step up knocking the stake back down - it takes about 2 full losing races to drop a band.
 LADDER = [(0, 0, 2), (60, 51, 5), (300, 255, 10), (700, 625, 20), (1200, 1100, 40), (2500, 2300, 80), (5000, 4500, 100)]  # (step up at, drop back below, £/horse)
-DAY_STOP = 0.5                            # LIVE only: stop for the day once today's losses reach half of today's start balance
+DAY_STOP = 0.25                            # LIVE only: stop for the day once today's losses reach half of today's start balance
 MAX_DRIFT = 0.15                          # drop a horse that drifted more than 15% since T-10
 MIN_STAKE = 2.0                           # if Betfair can't take £2 a horse at the price, don't bet
 REF = 10.0                                # "what £10 would have made" comparisons
