@@ -32,9 +32,9 @@ BANK = BOT_DIR / "bank.json"            # paper balance: starts at £50, topped 
 VARIANTS = BOT_DIR / "variants.json"    # paper-only comparison strategies, each with its own £50 bank
 START_BANK = 50.0
 # stake ladder: (step up at, drop back only below, stake per horse). The gap stops one loss straight after
-# a step up knocking the stake back down - it takes about 2 full losing races to drop a band.
-LADDER = [(0, 0, 2), (60, 51, 5), (300, 255, 10), (700, 625, 20), (1200, 1100, 40), (2500, 2300, 80), (5000, 4500, 100)]  # (step up at, drop back below, £/horse)
-DAY_STOP = 0.25                            # LIVE only: stop for the day once today's losses reach half of today's start balance
+# a step up knocking the stake back down - one losing race alone doesn't drop a band just reached.
+LADDER = [(0, 0, 2), (60, 45, 5), (300, 255, 10), (700, 625, 20), (1200, 1100, 40), (2500, 2300, 80), (5000, 4500, 100)]  # (step up at, drop back below, £/horse)
+DAY_STOP = 0.6                            # LIVE only: stop for the day once today's losses reach 60% of today's start balance
 MAX_DRIFT = 0.15                          # drop a horse that drifted more than 15% since T-10
 MIN_STAKE = 2.0                           # if Betfair can't take £2 a horse at the price, don't bet
 REF = 10.0                                # "what £10 would have made" comparisons
@@ -73,13 +73,19 @@ def novice_race(r: dict) -> bool:
     return any(w in nm for w in NOT_HCAP)
 
 
+def jumps_race(r: dict) -> bool:
+    """Hurdle, chase or NH Flat (bumper). v6 (8 Dec) changes the novice/maiden rules for these only - flat races keep v5."""
+    t = (r.get("race_type") or "").lower()
+    return any(w in t for w in ("hurdle", "chase", "nh flat"))
+
+
 def all_weather(r: dict) -> bool:
-    """v4 (27 Nov): daytime all-weather races are not bet; the evening AW session is bet unless you switch it off for tonight.
-    20-27 Nov at £5/horse: v3 +£506, v3 + evening AW +£670 (evening AW +£164, better 4 days, worse 1)."""
+    """v5 (1 Dec): daytime all-weather races are not bet; the evening AW session is only bet if you switch it on for tonight.
+    (v4 bet it by default: live 28 Nov +£3.89, 30 Nov -£58.02.)"""
     return "(AW)" in (r.get("course") or "")
 
 
-AW_EVENING = "99:99"   # an all-weather meeting whose first race is at this time or later is an evening meeting
+AW_EVENING = "99:99"   # v7: all-weather is not bet at all - no meeting ever counts as an evening session
 AW_NOTE_MINS = 15      # the 🌙 heads-up comes this long before the evening session's first race (time to decide before its T-3.5 bet)
 AW_MIN_TODAY = 3       # fewer AW races than this so far today -> the recommendation goes on the last 7 evenings instead
 
@@ -163,7 +169,15 @@ TOP_FINISH_HIT = {4: "12/13 (92%)", 6: "16/19 (84%)", 7: "13/14 (93%)", 8: "16/1
 
 def pick_ranks(r: dict, p1: float) -> tuple[tuple[int, ...], str]:
     """Which of the model's top 3 to back, given #1's price now (rules from 20-25 Nov results).
-    #1 evens or shorter -> #2 alone. Novice/maiden race with #1 at 3.0 or under -> #2 + #3. Otherwise #1 + #2."""
+    #1 evens or shorter -> #2 alone. Novice/maiden race with #1 at 3.0 or under -> #2 + #3. Otherwise #1 + #2.
+    v6 (8 Dec), novice/maiden JUMPS races only: #1 evens or shorter -> no bet; #1 over evens up to 3.0 -> #2 alone.
+    (Live 17 Nov-8 Dec: #2 behind an odds-on novice jumps fav 31 bets, -38%; year: -8% on 254. #3 leg in novice jumps:
+    year -27% on 240 bets. v6 vs v5: live +14 pts, year +58 pts at £1/horse.)"""
+    if novice_race(r) and jumps_race(r):
+        if p1 <= MIN_PRICE:
+            return (), f"novice/maiden jumps race, #1 evens or shorter ({p1:.2f}) → no bet"
+        if p1 <= NOV_SWAP_MAX:
+            return (2,), f"novice/maiden jumps race, #1 {p1:.2f} (≤{NOV_SWAP_MAX:.1f}) → #2 alone"
     if p1 <= MIN_PRICE:
         return (2,), f"#1 evens or shorter ({p1:.2f}) → #2 alone"
     if novice_race(r) and p1 <= NOV_SWAP_MAX:
@@ -183,8 +197,11 @@ STRATEGIES = {"v1": "Top-2 (17 Nov): #1 + #2, skip if #1 evens or shorter",
               "v2": "Top-2 (25 Nov): #2 alone if #1 evens or shorter; novice/maiden with #1 ≤3.0 → #2 + #3",
               "v3": "v2 rules, but no bets on all-weather (AW) races (26 Nov)",
               "v3+AW": "v3 rules on an all-weather race, bet because you switched all-weather on (🌙) for the day",
-              "v4": "v3 rules, plus the evening all-weather session is bet automatically (daytime AW still not bet) (27 Nov)"}
-STRATEGY = "v4"
+              "v4": "v3 rules, plus the evening all-weather session is bet automatically (daytime AW still not bet) (27 Nov)",
+              "v5": "v4 rules, but the evening all-weather session is OFF by default - you switch it on for tonight from the 🌙 heads-up (1 Dec)",
+              "v6": "v5 rules, but novice/maiden jumps races: #1 evens or shorter → no bet; #1 up to 3.0 → #2 alone (8 Dec)",
+              "v7": "v6 rules, but no bets on any all-weather race (8 Dec)"}
+STRATEGY = "v7"
 V2_FROM = "2026-11-25T14:45"               # v2 went live mid-afternoon; races decided before that were v1
 
 
@@ -496,7 +513,7 @@ class Bot:
             return False, f"couldn't read balance ({type(e).__name__})", None
         stop = self.day_stop_level() if self.mode == "live" and self.stop_on() else None  # live only, unless you turned it off
         if stop and self.realised_today("live") - self.at_risk("live") <= -stop:
-            return False, f"daily stop - down {gbp(stop, False)} today (half of today's start)", bal
+            return False, f"daily stop - down {gbp(stop, False)} today ({DAY_STOP:.0%} of today's start)", bal
         return True, "", bal
 
     def tier_text(self, bal: float) -> str:
@@ -930,10 +947,10 @@ class Bot:
             return
         if all_weather(r):
             if not self.aw_evening(r):
-                r["decision"] = "no bet - daytime all-weather race (only the evening AW session is bet)"
+                r["decision"] = "no bet - all-weather racing is switched off"
                 return
             if not self.aw_on():
-                r["decision"] = "no bet - evening all-weather switched off by you for tonight"
+                r["decision"] = "no bet - evening all-weather off tonight (not switched on)"
                 return
         if b["matched"] is not None and b["matched"] < MIN_MATCHED:
             r["decision"] = f"no bet - thin market (£{b['matched']:,.0f} matched)"
@@ -945,10 +962,15 @@ class Bot:
             if h["rank"] not in ranks:
                 h["ok"], h["why"] = False, (f"not used - {rule}" if rule else "not used (#3 is info only)")
         backs = [h for h in rows if h.get("ok")]
+        if not ranks:
+            r["decision"] = f"no bet - {rule}"
+            return
         if not backs:
             r["decision"] = "no bet - " + (f"{rule}: " if rule else "") + "; ".join(
                 f"#{h['rank']} {h['why']}" for h in rows if h["rank"] in ranks)
             return
+        # 💧 what Betfair had available at the best back price on each horse to be bet, at the moment of betting
+        r["liq"] = [dict(rank=h["rank"], horse=h["horse"], size=round(float(h.get("size") or 0), 2)) for h in backs]
         if self.mode == "live" and self.settings["running"]:
             self.paper_shadow(r, backs, mins)  # paper keeps its own record of every race - never touches live
         ok, why, bal = self.can_bet()
@@ -1410,7 +1432,49 @@ class Bot:
         first = r.get("first_pick") or r.get("orig_pick")
         if first and first != r.get("pick"):
             lines.append(f"(Morning #1 was {esc(first)})")
+        lq = self.liq_txt(r)
+        if lq:
+            lines.append(lq)
         self.send("\n".join(lines))
+
+    def liq_txt(self, r: dict) -> str | None:
+        """💧 Max stake the market could take at the point of betting: £ available on each horse to be bet, and the most
+        that could have gone on every one of them at the top ladder tier (equal stakes -> the lowest of them)."""
+        liq = r.get("liq")
+        if not liq:
+            return None
+        top = float(LADDER[-1][2])
+        low = min(x["size"] for x in liq)
+        mx = min(top, float(int(low)))
+        each = " each" if len(liq) > 1 else ""
+        return ("💧 Max at bet time: " + " · ".join(f"#{x['rank']} {esc(x['horse'])} £{x['size']:,.2f}" for x in liq)
+                + f" → at the top tier (£{top:.0f}/horse) max <b>£{mx:.0f}{each}</b>"
+                + ("" if mx >= top else f" (limited by the lowest, £{low:,.2f})"))
+
+    def max_tier_pl(self, races: list[dict], led: dict) -> tuple[float, float, int, int] | None:
+        """💧 Today's P/L if every bet race had been staked at the most the market could take at the top tier:
+        each settled race's P/L scaled from its actual stake per horse to min(top tier, lowest £ available).
+        (P/L incl. commission scales the same way.) Returns (pl, staked, races counted, races without liquidity data)."""
+        top = float(LADDER[-1][2])
+        pl = staked = 0.0
+        n = miss = 0
+        for r in races:
+            res = led[r["race_id"]][1]
+            if not res or not res.get("staked"):
+                continue
+            liq = r.get("liq") or [dict(size=float(h["size"])) for h in r.get("top2") or [] if h.get("ok") and h.get("size")]
+            if not liq:
+                miss += 1
+                continue
+            mx = min(top, float(int(min(x["size"] for x in liq))))
+            per = res["staked"] / len(liq)
+            if per <= 0:
+                continue
+            pl += res["pl"] * mx / per
+            staked += mx * len(liq)
+            n += 1
+        return (round(pl, 2), round(staked, 2), n, miss) if n else None
+
 
     def results_step(self, races) -> None:
         """Racing API finishing positions for every race (bet or not), then one result message per race."""
@@ -1633,6 +1697,10 @@ class Bot:
         if res:
             icon = {"WINNER": "🏆", "LOSER": "❌", "REMOVED": "➖"}.get(res["status"], "")
             lines.append(f"{icon} <b>Race {gbp(res['pl'])}</b> on {gbp(res['staked'], False)} staked")
+            comm = res.get("commission") or 0
+            if res["status"] == "WINNER" and comm > 0:
+                src = "Betfair's figure" if res.get("bf") else f"estimate at {COMMISSION:.0%}, Betfair's figure not in yet"
+                lines.append(f"💸 Betfair commission −£{comm:.2f} ({src}) · before commission {gbp(res['pl'] + comm)}")
         else:
             lines.append(f"⏭ No bet on this race - {esc(self.why(r))}")
         lines += ["", "<b>Model top 3</b>"]
@@ -1661,6 +1729,9 @@ class Bot:
             m0 = next((x for x in ((r.get("snaps") or {}).get("morning") or {}).get("top") or [] if x["horse"] == first), {})
             f = self.finish_of(r, m0.get("horse_id"), first)
             lines.append(f"(Morning #1 {esc(first)} finished {pos_txt(f.get('pos')) if f else '?'})")
+        lq = self.liq_txt(r)
+        if lq:
+            lines.append(lq)
         sv = (r.get("variants") or {}).get("split")
         sp = self.split_txt(r)
         if sp:
@@ -1902,18 +1973,18 @@ class Bot:
         run = "▶️ running" if self.settings["running"] else "⏸ paused"
         cap = " (lowered by you)" if self.stake_cap() and self.stake_cap() < self.normal_stake() else ""
         stop = " · 🛑 daily stop OFF" if self.mode == "live" and not self.stop_on() else ""
-        aw = " · 🌙 evening AW off (you)" if not self.aw_on() else ""
+        aw = " · 🌙 evening AW on (you)" if self.aw_on() else ""
         return f"{mode} · {run} · Top-2 · £{self.stake:.0f}/horse{cap}{stop}{aw}"
 
-    # ── 🌙 evening all-weather (v4): bet automatically every evening; you can switch it off for tonight only ──
+    # ── 🌙 evening all-weather (v5): off by default every day; you can switch it on for tonight only ──
     def aw_on(self) -> bool:
-        return not (self.day or {}).get("aw_off")
+        return bool((self.day or {}).get("aw_on"))
 
     def aw_evening(self, r: dict) -> bool:
         return evening_aw(r, aw_evening_start(self.day.get("races", {}).values()))
 
     def set_aw(self, on: bool) -> None:
-        self.day["aw_off"] = not on
+        self.day["aw_on"] = on
         self.save()
         log(f"evening all-weather turned {'ON' if on else 'OFF'} by you for {self.day.get('date')}")
 
@@ -1938,7 +2009,7 @@ class Bot:
         hist = hist[-7:]
         hpl = round(sum(h[2] for h in hist), 2)
         on = self.aw_on()
-        lines = [f"🌙 <b>Evening all-weather</b> · <b>{'ON' if on else 'OFF tonight (you)'}</b>"]
+        lines = [f"🌙 <b>Evening all-weather</b> · <b>{'ON tonight (you)' if on else 'OFF'}</b>"]
         if eve:
             lines.append(f"{len(eve)} race{'s' if len(eve) != 1 else ''} to come · first {eve[0]['time']} {esc(eve[0]['course'])}, "
                          f"last {eve[-1]['time']} {esc(eve[-1]['course'])}")
@@ -1949,9 +2020,9 @@ class Bot:
         if hist:
             lines.append(f"Last {len(hist)} evenings (£5/horse): <b>{gbp(hpl)}</b>, up on {sum(h[2] > 0 for h in hist)} · "
                          + " · ".join(f"{datetime.fromisoformat(dt):%a} {gbp(p)}" for dt, _, p in hist))
-        lines.append("Bet with the normal rules and stake. Back on automatically tomorrow.")
-        btns = [[("Turn off for tonight", f"aw:off:{today}"), ("Keep on", "aw:keep")]] if on else \
-               [[("🌙 Turn back on", f"aw:on:{today}"), ("Leave off", "aw:keep")]]
+        lines.append("Off unless you switch it on. If on: normal rules and stake, tonight only (off again tomorrow).")
+        btns = [[("🌙 Turn on for tonight", f"aw:on:{today}"), ("Leave off", "aw:keep")]] if not on else \
+               [[("Turn back off", f"aw:off:{today}"), ("Keep on", "aw:keep")]]
         return "\n".join(lines), btns
 
     def aw_check(self) -> None:
@@ -1992,7 +2063,7 @@ class Bot:
             return self.send("<b>🛑 Daily stop</b>\nPaper has no daily stop - it bets every race. "
                              "The daily stop is only used in live mode.", keyboard=MENU)
         lvl = self.day_stop_level()
-        what = f"stops live betting for today if you're down {gbp(lvl, False)} (half of today's start)" if lvl else "stops at half of today's start"
+        what = f"stops live betting for today if you're down {gbp(lvl, False)} ({DAY_STOP:.0%} of today's start)" if lvl else f"stops at {DAY_STOP:.0%} of today's start"
         if self.stop_on():
             self.send(f"<b>🛑 Daily stop: ON</b>\nIt {what}.\n\nTurn it off for this session? It comes back on tomorrow "
                       "morning or when you switch mode.", inline=[[("Turn it off", "stop:off"), ("Leave it on", "stop:keep")]])
@@ -2036,10 +2107,15 @@ class Bot:
         if not r["pick"]:
             return "✗ no pick"
         if all_weather(r) and not self.aw_evening(r):
-            return "✗ daytime all-weather - not bet"
+            return "✗ all-weather - not bet"
         if all_weather(r) and not self.aw_on():
-            return "✗ evening all-weather - off tonight (you)"
+            return "✗ evening all-weather - off (not switched on)"
         g = r.get("guide")
+        if g and novice_race(r) and jumps_race(r):
+            if g <= MIN_PRICE:
+                return f"✗ likely no bet (novice/maiden jumps, #1 evens or shorter now, {g:.2f})"
+            if g <= NOV_SWAP_MAX:
+                return f"✓ likely #2 only (novice/maiden jumps, #1 ~{g:.2f})"
         if g and g <= MIN_PRICE:
             return f"✓ likely #2 only (#1 evens or shorter now, {g:.2f})"
         if g and novice_race(r) and g <= NOV_SWAP_MAX:
@@ -2100,6 +2176,11 @@ class Bot:
                  + f" · {len(settled)} settled, {sum(led[r['race_id']][1]['status'] == 'WINNER' for r in settled)} won",
                  f"{len(races)} races · bet on {len(bet_races)} · skipped {sum(r['state'] == 'skipped' for r in races)}",
                  *self.balance_lines()]
+        mt = self.max_tier_pl(settled, led)
+        if mt:
+            lines.append(f"💧 At max stake every race (top tier £{LADDER[-1][2]}/horse, or less where Betfair had less): "
+                         f"<b>{gbp(mt[0])}</b> on {gbp(mt[1], False)} staked · {mt[2]} races"
+                         + (f" ({mt[3]} without liquidity data left out)" if mt[3] else ""))
         by_sv: dict[str, list] = {}
         for r in settled:
             by_sv.setdefault(strategy_of(r), []).append(led[r["race_id"]][1]["pl"])
@@ -2120,7 +2201,8 @@ class Bot:
     @staticmethod
     def rule_of(reason: str) -> str:
         t = (reason or "").lower()
-        for key, label in (("all-weather", "all-weather (daytime, or off tonight)"), ("drifted", "drifted since T-10"), ("evens", "evens or shorter"), ("over ", "over 8.0"),
+        for key, label in (("all-weather", "all-weather"),
+                           ("jumps race, #1 evens", "novice/maiden jumps, #1 evens or shorter (v6)"), ("drifted", "drifted since T-10"), ("evens", "evens or shorter"), ("over ", "over 8.0"),
                            ("thin", "thin market"), ("gap", "back/lay gap"), ("withdrawn", "pick withdrawn"),
                            ("refused", "refused (limits/balance)"), ("missed", "missed the window"),
                            ("suspended", "market suspended"), ("betfair", "not found on Betfair")):
@@ -2184,14 +2266,15 @@ class Bot:
    - #1 evens or shorter ({MIN_PRICE:.1f} or less) → back #2 alone (#1 wins often but at too short a price)
    - novice/maiden race with #1 at {NOV_SWAP_MAX:.1f} or under → back #2 + #3 instead of #1 + #2
    - (both added 25 Nov from the 20-25 Nov results: +£543 vs +£274 at £5/horse)
-   - daytime all-weather (AW) races are not bet. The evening AW session (from the first AW meeting starting {AW_EVENING} or later) is bet - v4, 27 Nov: 20-27 Nov at £5/horse, v3 +£506 vs v3 + evening AW +£670. A 🌙 message {AW_NOTE_MINS} minutes before it starts lets you switch it off for tonight (also in ⚙️ Strategy)
+   - <b>v6 (8 Dec)</b> novice/maiden <b>jumps</b> races (hurdle, chase, bumper): #1 evens or shorter → no bet; #1 up to {NOV_SWAP_MAX:.1f} → back #2 alone (no #3). Flat races unchanged
+   - <b>v7</b>: no all-weather (AW) races are bet, day or evening
    - race skipped if under £{MIN_MATCHED:,} has been matched
    - a horse is left out if it's evens or shorter, over {MAX_PRICE:.0f}, has drifted more than {MAX_DRIFT:.0%} since T-10, or the back/lay gap is over {MAX_SPREAD} ticks
 • <b>Liquidity cap</b> - it reads how much Betfair has available at the best price on each horse. Both horses get the same stake: the ladder stake, or the smaller of the two amounts available, whichever is lower. Never more than the market can take. Under £{MIN_STAKE:.0f} available → no bet.
 • If Betfair suspends the market (e.g. a non-runner) it waits and decides when it reopens.
 • <b>Final minute</b> (live) - anything unmatched moves to Betfair SP, only matched at {LOC_MIN}+. Never bets in running.
 
-<b>🪜 Stake ladder</b> (per horse, checked before every race. Each band has a gap below it, so it takes about 2 full losing races to drop back)
+<b>🪜 Stake ladder</b> (per horse, checked before every race. Each band has a gap below it, so one losing race alone doesn't drop a band you've just reached)
 {self.ladder_text()}
 
 <b>Safety</b>
@@ -2219,8 +2302,7 @@ Built from two days of results (17-18 Nov) - treat it as a test, not a proven ed
         if "reset" in t:
             return self.ask_reset()
         if "weather" in t:
-            text, btns = self.aw_view()
-            return self.send(text, inline=btns)
+            return self.send("All-weather betting is switched off in this version.", keyboard=MENU)
         if "p/l" in t or "profit" in t:
             self.send(self.pl_text(), inline=[[("📊 Summary", "v:summary"), ("💷 Account", "v:account"), ("📈 Insights", "v:insights")]])
         elif "races" in t:
@@ -2257,15 +2339,12 @@ Built from two days of results (17-18 Nov) - treat it as a test, not a proven ed
             self.send("Use the buttons below.", keyboard=MENU)
 
     def strategy_view(self) -> None:
-        """⚙️ Strategy: what's running, with the controls (mode, evening all-weather, full rules, paper reset)."""
-        today = self.day.get("date") or date.today().isoformat()
-        aw = self.aw_on()
+        """⚙️ Strategy: what's running, with the controls (mode, full rules, paper reset)."""
         lines = ["<b>⚙️ Strategy</b>", self.status_line(), "",
                  f"<b>{STRATEGY}</b>: {esc(STRATEGIES[STRATEGY])}",
-                 f"🌙 Evening all-weather: <b>{'ON' if aw else 'OFF tonight (you)'}</b>",
+                 "All-weather: <b>not bet</b>",
                  f"Mode: <b>{'📝 PAPER' if self.mode == 'paper' else '💷 LIVE'}</b>"]
-        row = [("💷 Switch to live", "mode:live") if self.mode == "paper" else ("📝 Switch to paper", "mode:paper"),
-               ("🌙 Evening AW off tonight", f"aw:off:{today}") if aw else ("🌙 Evening AW back on", f"aw:on:{today}")]
+        row = [("💷 Switch to live", "mode:live") if self.mode == "paper" else ("📝 Switch to paper", "mode:paper")]
         row2 = [("📖 Full rules", "v:rules")] + ([("🔄 Reset paper", "v:reset")] if self.mode == "paper" else [])
         self.send("\n".join(lines), inline=[row, row2])
 
@@ -2369,16 +2448,7 @@ Built from two days of results (17-18 Nov) - treat it as a test, not a proven ed
         elif data == "stop:keep":
             self.send(f"Left as it is.\n{self.status_line()}", keyboard=MENU)
         elif data.startswith("aw:"):
-            bits = data.split(":")
-            if bits[1] == "keep":
-                return self.send(f"Left as it is.\n{self.status_line()}", keyboard=MENU)
-            if bits[2] != self.day.get("date"):
-                return self.send("That button was from another day - open ⚙️ Strategy for today's.", keyboard=MENU)
-            self.set_aw(bits[1] == "on")
-            if bits[1] == "on":
-                self.send(f"🌙 Evening all-weather <b>ON</b>.\n{self.status_line()}", keyboard=MENU)
-            else:
-                self.send(f"🌙 Evening all-weather <b>OFF</b> for tonight - back on automatically tomorrow.\n{self.status_line()}", keyboard=MENU)
+            self.send(f"All-weather betting is switched off in this version.\n{self.status_line()}", keyboard=MENU)
         elif data == "mode:cancel":
             self.send(f"Staying in {self.mode.upper()}.", keyboard=MENU)
 
