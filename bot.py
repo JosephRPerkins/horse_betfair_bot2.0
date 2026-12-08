@@ -170,6 +170,7 @@ TOP_FINISH_HIT = {4: "12/13 (92%)", 6: "16/19 (84%)", 7: "13/14 (93%)", 8: "16/1
 def pick_ranks(r: dict, p1: float) -> tuple[tuple[int, ...], str]:
     """Which of the model's top 3 to back, given #1's price now (rules from 20-25 Nov results).
     #1 evens or shorter -> #2 alone. Novice/maiden race with #1 at 3.0 or under -> #2 + #3. Otherwise #1 + #2.
+    v7 (8 Dec): novice/maiden race (flat or jumps) with #1 above 3.0 -> #1 alone.
     v6 (8 Dec), novice/maiden JUMPS races only: #1 evens or shorter -> no bet; #1 over evens up to 3.0 -> #2 alone.
     (Live 17 Nov-8 Dec: #2 behind an odds-on novice jumps fav 31 bets, -38%; year: -8% on 254. #3 leg in novice jumps:
     year -27% on 240 bets. v6 vs v5: live +14 pts, year +58 pts at £1/horse.)"""
@@ -178,6 +179,8 @@ def pick_ranks(r: dict, p1: float) -> tuple[tuple[int, ...], str]:
             return (), f"novice/maiden jumps race, #1 evens or shorter ({p1:.2f}) → no bet"
         if p1 <= NOV_SWAP_MAX:
             return (2,), f"novice/maiden jumps race, #1 {p1:.2f} (≤{NOV_SWAP_MAX:.1f}) → #2 alone"
+    if novice_race(r) and p1 > NOV_SWAP_MAX:
+        return (1,), f"novice/maiden race, #1 {p1:.2f} (above {NOV_SWAP_MAX:.1f}) → #1 alone"
     if p1 <= MIN_PRICE:
         return (2,), f"#1 evens or shorter ({p1:.2f}) → #2 alone"
     if novice_race(r) and p1 <= NOV_SWAP_MAX:
@@ -200,7 +203,7 @@ STRATEGIES = {"v1": "Top-2 (17 Nov): #1 + #2, skip if #1 evens or shorter",
               "v4": "v3 rules, plus the evening all-weather session is bet automatically (daytime AW still not bet) (27 Nov)",
               "v5": "v4 rules, but the evening all-weather session is OFF by default - you switch it on for tonight from the 🌙 heads-up (1 Dec)",
               "v6": "v5 rules, but novice/maiden jumps races: #1 evens or shorter → no bet; #1 up to 3.0 → #2 alone (8 Dec)",
-              "v7": "v6 rules, but no bets on any all-weather race (8 Dec)"}
+              "v7": "v6 rules, but no all-weather bets, and novice/maiden races with #1 over 3.0 → #1 alone (8 Dec)"}
 STRATEGY = "v7"
 V2_FROM = "2026-11-25T14:45"               # v2 went live mid-afternoon; races decided before that were v1
 
@@ -2120,6 +2123,8 @@ class Bot:
             return f"✓ likely #2 only (#1 evens or shorter now, {g:.2f})"
         if g and novice_race(r) and g <= NOV_SWAP_MAX:
             return f"✓ likely #2 + #3 (novice/maiden, #1 ~{g:.2f})"
+        if g and novice_race(r) and g > NOV_SWAP_MAX:
+            return f"✓ likely #1 only (novice/maiden, #1 ~{g:.2f})"
         top = ((r.get("snaps") or {}).get("morning") or {}).get("top") or []
         two = next((x for x in top if x["rank"] == 2), None)
         return "✓ likely #1 + #2" + (f" · ~{g:.2f}" if g else "") + (f" & {esc(two['horse'])}" if two else "")
@@ -2267,6 +2272,7 @@ class Bot:
    - novice/maiden race with #1 at {NOV_SWAP_MAX:.1f} or under → back #2 + #3 instead of #1 + #2
    - (both added 25 Nov from the 20-25 Nov results: +£543 vs +£274 at £5/horse)
    - <b>v6 (8 Dec)</b> novice/maiden <b>jumps</b> races (hurdle, chase, bumper): #1 evens or shorter → no bet; #1 up to {NOV_SWAP_MAX:.1f} → back #2 alone (no #3). Flat races unchanged
+   - <b>v7 (8 Dec)</b> novice/maiden race (flat or jumps) with #1 above {NOV_SWAP_MAX:.1f} → back #1 alone
    - <b>v7</b>: no all-weather (AW) races are bet, day or evening
    - race skipped if under £{MIN_MATCHED:,} has been matched
    - a horse is left out if it's evens or shorter, over {MAX_PRICE:.0f}, has drifted more than {MAX_DRIFT:.0%} since T-10, or the back/lay gap is over {MAX_SPREAD} ticks
