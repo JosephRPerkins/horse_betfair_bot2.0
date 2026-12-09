@@ -86,6 +86,13 @@ def all_weather(r: dict) -> bool:
 
 
 AW_EVENING = "99:99"   # v7: all-weather is not bet at all - no meeting ever counts as an evening session
+# v7-AW (9 Dec): all-weather is bet on PAPER ONLY (never live, in either mode): the model's #2 priced over 5.0 up to 8.0
+# and #3 over 8.0 up to 20.0, at a flat £2 each, with the usual thin-market, drift and back/lay checks.
+# (AW May-Dec at Betfair SP: #2 at 5-8 won 18.5% vs 16.6% implied, +8% on 713, up 7 of 8 months;
+#  #3 above 8 won 12.2% vs 9.5%, +25% on 539, up 7 of 8 months. Chosen after looking - this is the test.)
+AW_PAPER = {2: (5.0, 8.0), 3: (8.0, 20.0)}
+AW_STAKE = 2.0
+AW_STRATEGY = "v7-AW"
 AW_NOTE_MINS = 15      # the 🌙 heads-up comes this long before the evening session's first race (time to decide before its T-3.5 bet)
 AW_MIN_TODAY = 3       # fewer AW races than this so far today -> the recommendation goes on the last 7 evenings instead
 
@@ -204,7 +211,8 @@ STRATEGIES = {"v1": "Top-2 (17 Nov): #1 + #2, skip if #1 evens or shorter",
               "v4": "v3 rules, plus the evening all-weather session is bet automatically (daytime AW still not bet) (27 Nov)",
               "v5": "v4 rules, but the evening all-weather session is OFF by default - you switch it on for tonight from the 🌙 heads-up (1 Dec)",
               "v6": "v5 rules, but novice/maiden jumps races: #1 evens or shorter → no bet; #1 up to 3.0 → #2 alone (8 Dec)",
-              "v7": "v6 rules, but no all-weather bets; novice/maiden with #1 over 3.0 → #1 alone; #1 evens or shorter → no bet (8-9 Dec)"}
+              "v7": "v6 rules, but no all-weather bets; novice/maiden with #1 over 3.0 → #1 alone; #1 evens or shorter → no bet (8-9 Dec)",
+              "v7-AW": "all-weather, PAPER ONLY: #2 priced over 5.0 up to 8.0, #3 over 8.0 up to 20.0, flat £2 each (9 Dec)"}
 STRATEGY = "v7"
 V2_FROM = "2026-11-25T14:45"               # v2 went live mid-afternoon; races decided before that were v1
 
@@ -384,6 +392,8 @@ class Bot:
     # Paper and live are kept completely apart: live = bets placed on Betfair (r["bets"] in live mode, sized from the
     # real Betfair wallet, band in settings "live_tier"); paper = its own £50-a-day bank (bank.json), bets every race
     # in both modes - in r["bets"] while in paper mode, in r["paper"] while live - and is never shown or used in live.
+    # v7-AW (9 Dec): turf races no longer get a paper record while live; all-weather races are paper only in both
+    # modes (always in r["paper"]), so while live the paper balance holds only the all-weather test.
     def equity(self, mode: str | None = None) -> float:
         """Money the ladder is sized from. Live: Betfair available + Betfair's own exposure (stakes on open bets) -
         straight from Betfair, so a race Betfair has paid out but the bot hasn't settled yet can't be counted twice.
@@ -950,12 +960,8 @@ class Bot:
             r["decision"] = "no bet - no Betfair price for #1"
             return
         if all_weather(r):
-            if not self.aw_evening(r):
-                r["decision"] = "no bet - all-weather racing is switched off"
-                return
-            if not self.aw_on():
-                r["decision"] = "no bet - evening all-weather off tonight (not switched on)"
-                return
+            self.decide_aw(r, rows, b, mins)  # v7-AW: paper only, never live
+            return
         if b["matched"] is not None and b["matched"] < MIN_MATCHED:
             r["decision"] = f"no bet - thin market (£{b['matched']:,.0f} matched)"
             return
@@ -975,8 +981,6 @@ class Bot:
             return
         # 💧 what Betfair had available at the best back price on each horse to be bet, at the moment of betting
         r["liq"] = [dict(rank=h["rank"], horse=h["horse"], size=round(float(h.get("size") or 0), 2)) for h in backs]
-        if self.mode == "live" and self.settings["running"]:
-            self.paper_shadow(r, backs, mins)  # paper keeps its own record of every race - never touches live
         ok, why, bal = self.can_bet()
         if not ok:
             r["decision"] = f"refused - {why}"
@@ -1027,6 +1031,59 @@ class Bot:
         if r["bets"]:
             r["decision"] = f"£{stake:.0f} each on " + " + ".join(f"#{x['rank']} {x['horse']}" for x in r["bets"])
             log(f"{r['time']} {r['course']}: {self.mode} {r['decision']}")
+
+    def decide_aw(self, r: dict, rows: list[dict], b: dict, mins: float) -> None:
+        """v7-AW: all-weather races, PAPER ONLY in both modes (kept in r["paper"], paper bank, never Betfair):
+        #2 priced over 5.0 up to 8.0, #3 over 8.0 up to 20.0, flat £AW_STAKE each, after the usual checks."""
+        r["strategy"] = AW_STRATEGY
+        r["rule"] = "all-weather, paper only: #2 over 5.0 up to 8.0 · #3 over 8.0 up to 20.0 · £2 each"
+        if not self.settings["running"]:
+            r["decision"] = "no bet - bot paused"
+            return
+        if b["matched"] is not None and b["matched"] < MIN_MATCHED:
+            r["decision"] = f"no bet - all-weather (paper only): thin market (£{b['matched']:,.0f} matched)"
+            return
+        for h in rows:
+            band, p, base = AW_PAPER.get(h["rank"]), h.get("price"), h.get("base")
+            why = ""
+            if not band:
+                why = "not used (all-weather: #2 and #3 only)"
+            elif not p:
+                why = "no price"
+            elif not band[0] < p <= band[1]:
+                why = f"outside {band[0]:.0f}-{band[1]:.0f} ({p:.2f})"
+            elif base and p / base - 1 > MAX_DRIFT:
+                why = f"drifted {p / base - 1:+.0%} since T-10 ({base:.2f} → {p:.2f})"
+            elif h.get("lay") and bf_trade.ticks_between(p, h["lay"]) > MAX_SPREAD:
+                why = f"back/lay gap {bf_trade.ticks_between(p, h['lay'])} ticks"
+            elif float(h.get("size") or 0) < AW_STAKE:
+                why = f"Betfair only has £{float(h.get('size') or 0):.2f} at the price"
+            h["ok"], h["why"] = not why, why
+        backs = [h for h in rows if h.get("ok")]
+        if not backs:
+            r["decision"] = "no bet - all-weather (paper only): " + "; ".join(
+                f"#{h['rank']} {h['why']}" for h in rows if h["rank"] in AW_PAPER)
+            return
+        p = r.setdefault("paper", dict(bets=[], result=None))
+        if not p["bets"]:
+            bk = self.bank()
+            need, topup = AW_STAKE * len(backs), 0.0
+            if bk["balance"] < need:
+                topup = round(need - bk["balance"], 2)
+                bk["balance"] = round(bk["balance"] + topup, 2)
+                bk["deposited"] = round(bk.get("deposited", START_BANK) + topup, 2)
+            p["stake_info"] = dict(tier=AW_STAKE, avail=None, stake=AW_STAKE, capped=False, balance=bk["balance"], topup=topup)
+            now = datetime.now().isoformat(timespec="seconds")
+            for h in backs:
+                bk["balance"] = round(bk["balance"] - AW_STAKE, 2)
+                p["bets"].append(dict(horse=h["horse"], sel=h["sel"], rank=h["rank"], mode="paper", stake=AW_STAKE,
+                                      price=h["price"], base=h.get("base"), at=now, mins=round(mins, 1), matched=AW_STAKE,
+                                      unmatched=0.0, avg_price=h["price"], bank=True))
+            p["decision"] = f"£{AW_STAKE:.0f} each on " + " + ".join(f"#{x['rank']} {x['horse']}" for x in p["bets"])
+            self.save_bank(bk)
+            log(f"{r['time']} {r['course']}: AW paper {p['decision']}")
+        r["decision"] = ("no bet - all-weather is paper only. 📝 Paper: " + " + ".join(
+            f"£{x['stake']:.0f} on #{x['rank']} {x['horse']} @ {x['price']:.2f}" for x in p["bets"]))
 
     def paper_shadow(self, r: dict, backs: list[dict], mins: float) -> None:
         """While live: the same Top-2 decision on the paper bank (its own ladder and top-ups), kept in r["paper"].
@@ -1264,6 +1321,21 @@ class Bot:
             self.save_bank(bk)
         self.day.setdefault("end_balance", {})["paper"] = round(self.paper_balance() + self.at_risk("paper"), 2)
         log(f"{r['time']} {r['course']}: paper record settled {res['status']} {res['pl']:+.2f}")
+        if r.get("result_sent") and not p.get("shown"):  # result message already went without it
+            line = self.aw_paper_line(r)
+            if line:
+                p["shown"] = True
+                self.send(f"{r['time']} {esc(r['course'])}\n{line}")
+
+    def aw_paper_line(self, r: dict) -> str | None:
+        """📝 v7-AW paper result for an all-weather race, once settled."""
+        p = r.get("paper") or {}
+        res = p.get("result")
+        if r.get("strategy") != AW_STRATEGY or not res:
+            return None
+        legs = " · ".join(f"#{x.get('rank')} {'✅' if x['status'] == 'WINNER' else '➖' if x['status'] == 'REMOVED' else '❌'} "
+                          f"{gbp(x['pl'])}" for x in res.get("legs") or [])
+        return f"📝 <b>All-weather paper {gbp(res['pl'])}</b> on {gbp(res['staked'], False)} · {legs}"
 
     def settle(self, r: dict, mk: dict) -> None:
         """Settle every bet in the race (one per horse, plus any SP top-ups) and credit the paper bank."""
@@ -1397,9 +1469,12 @@ class Bot:
         else:
             lines.append(f"⏭ <b>No bet</b> - {esc(self.why(r))}")
         lines += ["", "<b>Model top 3</b>"]
+        paper_aw = {b["rank"]: b for b in (r.get("paper") or {}).get("bets") or []} if r.get("strategy") == AW_STRATEGY else {}
         for x in self.top3_rows(r):
             if x["rank"] in bets:
                 tail = f"✅ £{bets[x['rank']]['stake']:.0f} bet"
+            elif x["rank"] in paper_aw:
+                tail = f"📝 £{paper_aw[x['rank']]['stake']:.0f} paper bet (all-weather)"
             elif x.get("why"):
                 tail = f"✗ not bet - {esc(x['why'])}"
             else:
@@ -1707,6 +1782,10 @@ class Bot:
                 lines.append(f"💸 Betfair commission −£{comm:.2f} ({src}) · before commission {gbp(res['pl'] + comm)}")
         else:
             lines.append(f"⏭ No bet on this race - {esc(self.why(r))}")
+        aw = self.aw_paper_line(r)
+        if aw:
+            lines.append(aw)
+            r["paper"]["shown"] = True
         lines += ["", "<b>Model top 3</b>"]
         rows = self.top3_rows(r)
         for x in rows:
@@ -1821,11 +1900,12 @@ class Bot:
 
     def strategy_row(self, r: dict) -> None:
         """data/bot/strategy_log.csv: which strategy version decided each race, what it backed and the P/L."""
-        res = self.ledger(r)[1] or {}
+        aw = r.get("strategy") == AW_STRATEGY
+        res = self.ledger(r, "paper" if aw else None)[1] or {}
         sv = strategy_of(r)
         row = dict(date=self.day.get("date"), time=r["time"], course=r["course"], strategy=sv,
                    strategy_desc=STRATEGIES.get(sv, ""), rule=r.get("rule") or "",
-                   decision=r.get("decision") or "", backed=" + ".join(f"#{b['rank']} {b['horse']}" for b in r.get("bets") or [] if b.get("rank")),
+                   decision=r.get("decision") or "", backed=" + ".join(f"#{b['rank']} {b['horse']}" for b in ((r.get("paper") or {}).get("bets") if aw else r.get("bets")) or [] if b.get("rank")),
                    mode=res.get("mode") or self.mode, staked=res.get("staked"), pl=res.get("pl"))
         path = BOT_DIR / STRATEGY_LOG
         new = not path.exists()
@@ -2111,7 +2191,7 @@ class Bot:
         if not r["pick"]:
             return "✗ no pick"
         if all_weather(r) and not self.aw_evening(r):
-            return "✗ all-weather - not bet"
+            return "📝 all-weather - paper only (#2 at 5-8, #3 at 8-20)"
         if all_weather(r) and not self.aw_on():
             return "✗ evening all-weather - off (not switched on)"
         g = r.get("guide")
@@ -2274,7 +2354,7 @@ class Bot:
    - (both added 25 Nov from the 20-25 Nov results: +£543 vs +£274 at £5/horse)
    - <b>v6 (8 Dec)</b> novice/maiden <b>jumps</b> races (hurdle, chase, bumper): #1 evens or shorter → no bet; #1 up to {NOV_SWAP_MAX:.1f} → back #2 alone (no #3). Flat races unchanged
    - <b>v7 (8 Dec)</b> novice/maiden race (flat or jumps) with #1 above {NOV_SWAP_MAX:.1f} → back #1 alone
-   - <b>v7</b>: no all-weather (AW) races are bet, day or evening
+   - <b>v7-AW (9 Dec)</b> all-weather races are bet on <b>paper only</b>, never live: the model's #2 if priced over 5.0 up to 8.0, #3 if over 8.0 up to 20.0, flat £{AW_STAKE:.0f} each, with the thin-market, drift and back/lay checks. While live, the paper balance holds only these bets
    - race skipped if under £{MIN_MATCHED:,} has been matched
    - a horse is left out if it's evens or shorter, over {MAX_PRICE:.0f}, has drifted more than {MAX_DRIFT:.0%} since T-10, or the back/lay gap is over {MAX_SPREAD} ticks
 • <b>Liquidity cap</b> - it reads how much Betfair has available at the best price on each horse. Both horses get the same stake: the ladder stake, or the smaller of the two amounts available, whichever is lower. Never more than the market can take. Under £{MIN_STAKE:.0f} available → no bet.
