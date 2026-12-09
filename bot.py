@@ -171,6 +171,7 @@ def pick_ranks(r: dict, p1: float) -> tuple[tuple[int, ...], str]:
     """Which of the model's top 3 to back, given #1's price now (rules from 20-25 Nov results).
     #1 evens or shorter -> #2 alone. Novice/maiden race with #1 at 3.0 or under -> #2 + #3. Otherwise #1 + #2.
     v7 (8 Dec): novice/maiden race (flat or jumps) with #1 above 3.0 -> #1 alone.
+    v7 (9 Dec): ANY race with #1 evens or shorter -> no bet (#2 behind an odds-on fav: -7% on 834 bets, May-Dec at BSP).
     v6 (8 Dec), novice/maiden JUMPS races only: #1 evens or shorter -> no bet; #1 over evens up to 3.0 -> #2 alone.
     (Live 17 Nov-8 Dec: #2 behind an odds-on novice jumps fav 31 bets, -38%; year: -8% on 254. #3 leg in novice jumps:
     year -27% on 240 bets. v6 vs v5: live +14 pts, year +58 pts at £1/horse.)"""
@@ -182,7 +183,7 @@ def pick_ranks(r: dict, p1: float) -> tuple[tuple[int, ...], str]:
     if novice_race(r) and p1 > NOV_SWAP_MAX:
         return (1,), f"novice/maiden race, #1 {p1:.2f} (above {NOV_SWAP_MAX:.1f}) → #1 alone"
     if p1 <= MIN_PRICE:
-        return (2,), f"#1 evens or shorter ({p1:.2f}) → #2 alone"
+        return (), f"#1 evens or shorter ({p1:.2f}) → no bet"
     if novice_race(r) and p1 <= NOV_SWAP_MAX:
         return (2, 3), f"novice/maiden race, #1 {p1:.2f} (≤{NOV_SWAP_MAX:.1f}) → #2 + #3"
     return (1, 2), ""
@@ -203,7 +204,7 @@ STRATEGIES = {"v1": "Top-2 (17 Nov): #1 + #2, skip if #1 evens or shorter",
               "v4": "v3 rules, plus the evening all-weather session is bet automatically (daytime AW still not bet) (27 Nov)",
               "v5": "v4 rules, but the evening all-weather session is OFF by default - you switch it on for tonight from the 🌙 heads-up (1 Dec)",
               "v6": "v5 rules, but novice/maiden jumps races: #1 evens or shorter → no bet; #1 up to 3.0 → #2 alone (8 Dec)",
-              "v7": "v6 rules, but no all-weather bets, and novice/maiden races with #1 over 3.0 → #1 alone (8 Dec)"}
+              "v7": "v6 rules, but no all-weather bets; novice/maiden with #1 over 3.0 → #1 alone; #1 evens or shorter → no bet (8-9 Dec)"}
 STRATEGY = "v7"
 V2_FROM = "2026-11-25T14:45"               # v2 went live mid-afternoon; races decided before that were v1
 
@@ -2120,7 +2121,7 @@ class Bot:
             if g <= NOV_SWAP_MAX:
                 return f"✓ likely #2 only (novice/maiden jumps, #1 ~{g:.2f})"
         if g and g <= MIN_PRICE:
-            return f"✓ likely #2 only (#1 evens or shorter now, {g:.2f})"
+            return f"✗ likely no bet (#1 evens or shorter now, {g:.2f})"
         if g and novice_race(r) and g <= NOV_SWAP_MAX:
             return f"✓ likely #2 + #3 (novice/maiden, #1 ~{g:.2f})"
         if g and novice_race(r) and g > NOV_SWAP_MAX:
@@ -2207,7 +2208,7 @@ class Bot:
     def rule_of(reason: str) -> str:
         t = (reason or "").lower()
         for key, label in (("all-weather", "all-weather"),
-                           ("jumps race, #1 evens", "novice/maiden jumps, #1 evens or shorter (v6)"), ("drifted", "drifted since T-10"), ("evens", "evens or shorter"), ("over ", "over 8.0"),
+                           ("jumps race, #1 evens", "novice/maiden jumps, #1 evens or shorter (v6)"), ("#1 evens or shorter (", "#1 evens or shorter (v7)"), ("drifted", "drifted since T-10"), ("evens", "evens or shorter"), ("over ", "over 8.0"),
                            ("thin", "thin market"), ("gap", "back/lay gap"), ("withdrawn", "pick withdrawn"),
                            ("refused", "refused (limits/balance)"), ("missed", "missed the window"),
                            ("suspended", "market suspended"), ("betfair", "not found on Betfair")):
@@ -2268,7 +2269,7 @@ class Bot:
 • <b>T-15</b> - re-predicts with the latest prices and non-runners and finds the Betfair market.
 • <b>T-10</b> - records every runner's Betfair price.
 • <b>T-3.5 to T-1.5</b> - takes the model's #1 and #2 right now and applies the rules:
-   - #1 evens or shorter ({MIN_PRICE:.1f} or less) → back #2 alone (#1 wins often but at too short a price)
+   - #1 evens or shorter ({MIN_PRICE:.1f} or less) → <b>no bet</b> (v7, 9 Dec; was: back #2 alone)
    - novice/maiden race with #1 at {NOV_SWAP_MAX:.1f} or under → back #2 + #3 instead of #1 + #2
    - (both added 25 Nov from the 20-25 Nov results: +£543 vs +£274 at £5/horse)
    - <b>v6 (8 Dec)</b> novice/maiden <b>jumps</b> races (hurdle, chase, bumper): #1 evens or shorter → no bet; #1 up to {NOV_SWAP_MAX:.1f} → back #2 alone (no #3). Flat races unchanged
