@@ -47,6 +47,9 @@ T_CHECK, T_BASE = 15, 10                 # re-pick at T-15, record every runner'
 T_BET, T_BET_END, T_FINAL = 3.5, 1.5, 1.0  # the bets go on between T-3.5 and T-1.5
 HELD = 0.02                               # old single-bet rule ("held" = within 2%), kept as a comparison
 LOC_MIN = 2.02                            # SP bets only match at evens or bigger
+SP_ALWAYS = True                          # 11 Dec: every bet goes on at Betfair SP (a limit-on-close bet, only matched if
+                                          # the SP is LOC_MIN or bigger), not at the T-3 back price. The T-3 prices still
+                                          # decide which horses are backed. False = the old way (T-3 price, SP for the rest)
 LATE_MAX = 30                             # a race not off 30 min after its time is given up on
 PLACE_MIN = 1.2                           # place test: ignore place prices shorter than this
 POLL_S = 5
@@ -93,6 +96,11 @@ AW_EVENING = "99:99"   # v7: all-weather is not bet at all - no meeting ever cou
 AW_PAPER = {2: (5.0, 8.0), 3: (8.0, 20.0)}
 AW_STAKE = 2.0
 AW_STRATEGY = "v7-AW"
+# 14 Dec: live turf bets only on these days; on the others the same picks go to the paper record instead.
+# (Winter at Betfair SP, v7 rules: Sun-Thu -4.7% on 2,505 bets, Fri-Sat +6.8% on 1,406 - mostly Saturday, +12.4%.)
+# Use ("Sat",) for Saturdays only, or all seven days to switch it off. Paper mode is not affected.
+LIVE_DAYS = ("Fri", "Sat")
+PAPER_DAY_STRATEGY = "v7-paperday"
 AW_NOTE_MINS = 15      # the 🌙 heads-up comes this long before the evening session's first race (time to decide before its T-3.5 bet)
 AW_MIN_TODAY = 3       # fewer AW races than this so far today -> the recommendation goes on the last 7 evenings instead
 
@@ -212,6 +220,7 @@ STRATEGIES = {"v1": "Top-2 (17 Nov): #1 + #2, skip if #1 evens or shorter",
               "v5": "v4 rules, but the evening all-weather session is OFF by default - you switch it on for tonight from the 🌙 heads-up (1 Dec)",
               "v6": "v5 rules, but novice/maiden jumps races: #1 evens or shorter → no bet; #1 up to 3.0 → #2 alone (8 Dec)",
               "v7": "v6 rules, but no all-weather bets; novice/maiden with #1 over 3.0 → #1 alone; #1 evens or shorter → no bet (8-9 Dec)",
+              "v7-paperday": "v7 picks on a non-live day (Sun-Thu): paper record only, no live bet (14 Dec)",
               "v7-AW": "all-weather, PAPER ONLY: #2 priced over 5.0 up to 8.0, #3 over 8.0 up to 20.0, flat £2 each (9 Dec)"}
 STRATEGY = "v7"
 V2_FROM = "2026-11-25T14:45"               # v2 went live mid-afternoon; races decided before that were v1
@@ -981,6 +990,14 @@ class Bot:
             return
         # 💧 what Betfair had available at the best back price on each horse to be bet, at the moment of betting
         r["liq"] = [dict(rank=h["rank"], horse=h["horse"], size=round(float(h.get("size") or 0), 2)) for h in backs]
+        if self.mode == "live" and not self.live_day(r):
+            r["strategy"] = PAPER_DAY_STRATEGY
+            if self.settings["running"]:
+                self.paper_shadow(r, backs, mins)
+            p = (r.get("paper") or {}).get("bets") or []
+            r["decision"] = (f"no bet - live bets only on {'/'.join(LIVE_DAYS)}. 📝 Paper: "
+                             + (" + ".join(f"£{x['stake']:.0f} on #{x['rank']} {x['horse']}" for x in p) or "none"))
+            return
         ok, why, bal = self.can_bet()
         if not ok:
             r["decision"] = f"refused - {why}"
@@ -1005,6 +1022,8 @@ class Bot:
             tier = user_cap
         avail = min((h["size"] for h in backs if h.get("size")), default=0.0)
         stake = float(min(tier, int(avail))) if avail else 0.0  # both horses get the smaller of the two
+        if SP_ALWAYS:  # SP bets are matched at the off, so the money at the T-3 price doesn't limit them
+            stake = tier
         if stake < MIN_STAKE:
             r["decision"] = f"no bet - Betfair only has £{avail:.2f} available at the price"
             return
@@ -1056,7 +1075,7 @@ class Bot:
                 why = f"drifted {p / base - 1:+.0%} since T-10 ({base:.2f} → {p:.2f})"
             elif h.get("lay") and bf_trade.ticks_between(p, h["lay"]) > MAX_SPREAD:
                 why = f"back/lay gap {bf_trade.ticks_between(p, h['lay'])} ticks"
-            elif float(h.get("size") or 0) < AW_STAKE:
+            elif not SP_ALWAYS and float(h.get("size") or 0) < AW_STAKE:
                 why = f"Betfair only has £{float(h.get('size') or 0):.2f} at the price"
             h["ok"], h["why"] = not why, why
         backs = [h for h in rows if h.get("ok")]
@@ -1078,12 +1097,16 @@ class Bot:
                 bk["balance"] = round(bk["balance"] - AW_STAKE, 2)
                 p["bets"].append(dict(horse=h["horse"], sel=h["sel"], rank=h["rank"], mode="paper", stake=AW_STAKE,
                                       price=h["price"], base=h.get("base"), at=now, mins=round(mins, 1), matched=AW_STAKE,
-                                      unmatched=0.0, avg_price=h["price"], bank=True))
+                                      unmatched=0.0, avg_price=None if SP_ALWAYS else h["price"], sp_bet=SP_ALWAYS, bank=True))
             p["decision"] = f"£{AW_STAKE:.0f} each on " + " + ".join(f"#{x['rank']} {x['horse']}" for x in p["bets"])
             self.save_bank(bk)
             log(f"{r['time']} {r['course']}: AW paper {p['decision']}")
         r["decision"] = ("no bet - all-weather is paper only. 📝 Paper: " + " + ".join(
             f"£{x['stake']:.0f} on #{x['rank']} {x['horse']} @ {x['price']:.2f}" for x in p["bets"]))
+
+    @staticmethod
+    def live_day(r: dict) -> bool:
+        return datetime.fromisoformat(r["off_dt"]).astimezone().strftime("%a") in LIVE_DAYS
 
     def paper_shadow(self, r: dict, backs: list[dict], mins: float) -> None:
         """While live: the same Top-2 decision on the paper bank (its own ladder and top-ups), kept in r["paper"].
@@ -1099,6 +1122,8 @@ class Bot:
         tier = float(LADDER[lvl][2])
         avail = min((h["size"] for h in backs if h.get("size")), default=0.0)
         stake = float(min(tier, int(avail))) if avail else 0.0
+        if SP_ALWAYS:
+            stake = tier
         if stake < MIN_STAKE:
             p["decision"] = f"no bet - Betfair only has £{avail:.2f} available at the price"
             self.save_bank(bk)
@@ -1114,7 +1139,7 @@ class Bot:
             bk["balance"] = round(bk["balance"] - stake, 2)
             p["bets"].append(dict(horse=h["horse"], sel=h["sel"], rank=h["rank"], mode="paper", stake=stake, price=h["price"],
                                   base=h.get("base"), at=now, mins=round(mins, 1), matched=stake, unmatched=0.0,
-                                  avg_price=h["price"], bank=True))
+                                  avg_price=None if SP_ALWAYS else h["price"], sp_bet=SP_ALWAYS, bank=True))
         p["decision"] = f"£{stake:.0f} each on " + " + ".join(f"#{x['rank']} {x['horse']}" for x in p["bets"])
         self.save_bank(bk)
 
@@ -1126,7 +1151,13 @@ class Bot:
             bk = self.bank()
             bk["balance"] = round(bk["balance"] - stake, 2)
             self.save_bank(bk)
-            rec.update(matched=stake, avg_price=h["price"])
+            rec.update(matched=stake, avg_price=None if SP_ALWAYS else h["price"], sp_bet=SP_ALWAYS)
+        elif SP_ALWAYS:  # Betfair SP, only matched if the SP is LOC_MIN or bigger; the price is known at the off
+            res = bf_trade.place_sp_limit(r["market_id"], h["sel"], stake, LOC_MIN, f"{r['race_id']}-sp{h['rank']}")
+            if not res["ok"]:
+                self.send(f"⚠️ Betfair rejected the SP bet on {esc(h['horse'])} · {r['time']} {esc(r['course'])}: {esc(res['error'])}")
+                return
+            rec.update(bet_id=res["bet_id"], matched=stake, unmatched=0.0, avg_price=None, sp_bet=True)
         else:
             res = bf_trade.place_back(r["market_id"], h["sel"], stake, h["price"], f"{r['race_id']}-{h['rank']}")
             if not res["ok"]:
@@ -1183,6 +1214,8 @@ class Bot:
 
     def final_minute(self, r: dict) -> None:
         """Live: anything unmatched is cancelled and re-placed at Betfair SP (only matches at 2.02+)."""
+        if SP_ALWAYS or all(b.get("sp_bet") for b in r["bets"]):
+            return  # already at SP - cancelling here would remove the SP bets
         try:
             orders = bf_trade.unmatched(r["market_id"])
             left = {}
@@ -1241,13 +1274,13 @@ class Bot:
         for r in gone:
             mk = closed.get(r.get("market_id"))
             if mk is not None:
-                if r["state"] == "off" and all(b.get("sel") in mk for b in r["bets"]):
+                if r["state"] == "off" and all(b.get("sel") in mk for b in r["bets"]) and self.sp_ready(r, r["bets"], mk):
                     self.settle(r, mk)
                 elif r["state"] == "settled" and self.needs_bsp(r):
                     self.backfill_bsp(r, mk)
                 if r["state"] in ("skipped", "settled") and self.wants_shadow(r):
                     self.shadow(r, mk)
-                if self.paper_pending(r) and all(b.get("sel") in mk for b in r["paper"]["bets"]):
+                if self.paper_pending(r) and all(b.get("sel") in mk for b in r["paper"]["bets"]) and self.sp_ready(r, r["paper"]["bets"], mk):
                     self.settle_paper(r, mk)
             pl = r.get("place") or {}
             pm = closed.get(pl.get("market_id"))
@@ -1257,6 +1290,14 @@ class Bot:
                 pl.update(status=st, placed=placed, bsp=pm[pl["sel"]].get("bsp"),
                           pl=0.0 if st == "REMOVED" else round(pl["stake"] * (pl["price"] - 1) * (1 - COMMISSION)
                                                                if placed else -pl["stake"], 2))
+
+    @staticmethod
+    def sp_ready(r: dict, bets: list[dict], mk: dict) -> bool:
+        """SP bets settle once Betfair has published the SP of every horse backed (or after 30 min, whatever there is)."""
+        if (live.minutes_to_off(r) or 0) < -30:
+            return True
+        return all(not b.get("sp_bet") or (mk.get(b.get("sel")) or {}).get("bsp")
+                   or (mk.get(b.get("sel")) or {}).get("status") == "REMOVED" for b in bets)
 
     def wants_shadow(self, r: dict) -> bool:
         if r.get("market_id") and "bf_all" not in r:
@@ -1331,11 +1372,12 @@ class Bot:
         """📝 v7-AW paper result for an all-weather race, once settled."""
         p = r.get("paper") or {}
         res = p.get("result")
-        if r.get("strategy") != AW_STRATEGY or not res:
+        if r.get("strategy") not in (AW_STRATEGY, PAPER_DAY_STRATEGY) or not res:
             return None
         legs = " · ".join(f"#{x.get('rank')} {'✅' if x['status'] == 'WINNER' else '➖' if x['status'] == 'REMOVED' else '❌'} "
                           f"{gbp(x['pl'])}" for x in res.get("legs") or [])
-        return f"📝 <b>All-weather paper {gbp(res['pl'])}</b> on {gbp(res['staked'], False)} · {legs}"
+        what = "All-weather paper" if r.get("strategy") == AW_STRATEGY else "Paper (non-live day)"
+        return f"📝 <b>{what} {gbp(res['pl'])}</b> on {gbp(res['staked'], False)} · {legs}"
 
     def settle(self, r: dict, mk: dict) -> None:
         """Settle every bet in the race (one per horse, plus any SP top-ups) and credit the paper bank."""
@@ -1365,6 +1407,8 @@ class Bot:
             status, bsp = st.get("status"), st.get("bsp")
             void = b.get("void") or status == "REMOVED"
             if b.get("sp_bet") and (not bsp or bsp < LOC_MIN):  # SP limit bet only matched if the SP was 2.02+
+                if b.get("bank") and b.get("matched") and status != "REMOVED":
+                    credit += b["matched"]  # paper: the stake was taken when the bet went on - hand it back
                 b["matched"] = 0.0
             if b.get("sp_bet") and b["matched"]:
                 b["avg_price"] = bsp
@@ -1465,16 +1509,17 @@ class Bot:
             stake = next(iter(bets.values()))["stake"]
             who = " and ".join(f"#{k}" for k in sorted(bets))
             lines.append(f"✅ <b>Bet placed on {who}</b> · " + (f"£{stake:.0f} each · {gbp(sum(v['stake'] for v in bets.values()), False)} total"
-                                                               if len(bets) > 1 else f"£{stake:.0f}"))
+                                                               if len(bets) > 1 else f"£{stake:.0f}")
+                         + (f" · at Betfair SP (only if SP ≥ {LOC_MIN})" if SP_ALWAYS else ""))
         else:
             lines.append(f"⏭ <b>No bet</b> - {esc(self.why(r))}")
         lines += ["", "<b>Model top 3</b>"]
-        paper_aw = {b["rank"]: b for b in (r.get("paper") or {}).get("bets") or []} if r.get("strategy") == AW_STRATEGY else {}
+        paper_aw = {b["rank"]: b for b in (r.get("paper") or {}).get("bets") or []} if r.get("strategy") in (AW_STRATEGY, PAPER_DAY_STRATEGY) else {}
         for x in self.top3_rows(r):
             if x["rank"] in bets:
                 tail = f"✅ £{bets[x['rank']]['stake']:.0f} bet"
             elif x["rank"] in paper_aw:
-                tail = f"📝 £{paper_aw[x['rank']]['stake']:.0f} paper bet (all-weather)"
+                tail = f"📝 £{paper_aw[x['rank']]['stake']:.0f} paper bet"
             elif x.get("why"):
                 tail = f"✗ not bet - {esc(x['why'])}"
             else:
@@ -1900,7 +1945,7 @@ class Bot:
 
     def strategy_row(self, r: dict) -> None:
         """data/bot/strategy_log.csv: which strategy version decided each race, what it backed and the P/L."""
-        aw = r.get("strategy") == AW_STRATEGY
+        aw = r.get("strategy") in (AW_STRATEGY, PAPER_DAY_STRATEGY)
         res = self.ledger(r, "paper" if aw else None)[1] or {}
         sv = strategy_of(r)
         row = dict(date=self.day.get("date"), time=r["time"], course=r["course"], strategy=sv,
@@ -2058,7 +2103,8 @@ class Bot:
         cap = " (lowered by you)" if self.stake_cap() and self.stake_cap() < self.normal_stake() else ""
         stop = " · 🛑 daily stop OFF" if self.mode == "live" and not self.stop_on() else ""
         aw = " · 🌙 evening AW on (you)" if self.aw_on() else ""
-        return f"{mode} · {run} · Top-2 · £{self.stake:.0f}/horse{cap}{stop}{aw}"
+        days = f" · live {'/'.join(LIVE_DAYS)} only" if self.mode == "live" and len(LIVE_DAYS) < 7 else ""
+        return f"{mode} · {run} · Top-2 · £{self.stake:.0f}/horse{cap}{stop}{aw}{days}"
 
     # ── 🌙 evening all-weather (v5): off by default every day; you can switch it on for tonight only ──
     def aw_on(self) -> bool:
@@ -2355,11 +2401,13 @@ class Bot:
    - <b>v6 (8 Dec)</b> novice/maiden <b>jumps</b> races (hurdle, chase, bumper): #1 evens or shorter → no bet; #1 up to {NOV_SWAP_MAX:.1f} → back #2 alone (no #3). Flat races unchanged
    - <b>v7 (8 Dec)</b> novice/maiden race (flat or jumps) with #1 above {NOV_SWAP_MAX:.1f} → back #1 alone
    - <b>v7-AW (9 Dec)</b> all-weather races are bet on <b>paper only</b>, never live: the model's #2 if priced over 5.0 up to 8.0, #3 if over 8.0 up to 20.0, flat £{AW_STAKE:.0f} each, with the thin-market, drift and back/lay checks. While live, the paper balance holds only these bets
+   - <b>Live days (14 Dec)</b>: live turf bets only on {'/'.join(LIVE_DAYS)}. On other days the same picks go to the paper record (paper bank, Betfair SP), so they're still tracked
    - race skipped if under £{MIN_MATCHED:,} has been matched
    - a horse is left out if it's evens or shorter, over {MAX_PRICE:.0f}, has drifted more than {MAX_DRIFT:.0%} since T-10, or the back/lay gap is over {MAX_SPREAD} ticks
-• <b>Liquidity cap</b> - it reads how much Betfair has available at the best price on each horse. Both horses get the same stake: the ladder stake, or the smaller of the two amounts available, whichever is lower. Never more than the market can take. Under £{MIN_STAKE:.0f} available → no bet.
+• <b>Betfair SP</b> (11 Dec) - {'every bet goes on at Betfair SP, matched only if the SP is ' + str(LOC_MIN) + ' or bigger (otherwise it lapses and nothing is staked). The T-3 prices still decide which horses are backed; the price you get is the SP at the off. No liquidity cap applies to SP bets.' if SP_ALWAYS else 'off - bets go on at the T-3 back price.'}
+• <b>Liquidity cap</b> {'(only when SP betting is off)' if SP_ALWAYS else ''} - it reads how much Betfair has available at the best price on each horse. Both horses get the same stake: the ladder stake, or the smaller of the two amounts available, whichever is lower. Never more than the market can take. Under £{MIN_STAKE:.0f} available → no bet.
 • If Betfair suspends the market (e.g. a non-runner) it waits and decides when it reopens.
-• <b>Final minute</b> (live) - anything unmatched moves to Betfair SP, only matched at {LOC_MIN}+. Never bets in running.
+• <b>Final minute</b> (live, only when SP betting is off) - anything unmatched moves to Betfair SP, only matched at {LOC_MIN}+. Never bets in running.
 
 <b>🪜 Stake ladder</b> (per horse, checked before every race. Each band has a gap below it, so one losing race alone doesn't drop a band you've just reached)
 {self.ladder_text()}
